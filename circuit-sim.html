@@ -38,6 +38,8 @@
   .toast { position:fixed; bottom:1rem; right:1rem; background:var(--panel); border:1px solid var(--accent); padding:.7rem 1rem; border-radius:4px; font-size:.8rem; z-index:100; opacity:0; transform:translateY(20px); transition:.3s; pointer-events:none; max-width:320px; }
   .toast.show { opacity:1; transform:none; }
   .toast.error { border-color:#ff4444; }
+  .sim-controls { display:flex; gap:.3rem; align-items:center; flex-wrap:wrap; font-size:.7rem; color:var(--muted); }
+  .sim-controls input { width:60px; padding:.2rem .4rem; background:var(--bg); border:1px solid var(--wire); color:var(--text); border-radius:3px; font-size:.7rem; }
 </style>
 </head>
 <body>
@@ -48,7 +50,18 @@
   <button class="btn" id="btn-ac" disabled>AC Sweep</button>
   <button class="btn" id="btn-example">Load Example</button>
   <button class="btn" id="btn-clear">Clear</button>
+  <button class="btn" id="btn-save">Save JSON</button>
+  <button class="btn" id="btn-load">Load JSON</button>
   <button class="btn" id="btn-export">Copy Netlist</button>
+  <button class="btn" id="btn-delete" disabled>Delete</button>
+  <span class="spacer"></span>
+  <div class="sim-controls">
+    <span>Tstop:</span><input id="sim-tstop" value="5m" title="Transient stop time">
+    <span>Tstep:</span><input id="sim-tstep" value="1u" title="Transient step">
+    <span>AC start:</span><input id="sim-ac-start" value="10" title="AC start Hz">
+    <span>AC stop:</span><input id="sim-ac-stop" value="1Meg" title="AC stop Hz">
+    <span>Pts/dec:</span><input id="sim-ac-pts" value="20" title="AC points per decade">
+  </div>
   <span class="spacer"></span>
   <span class="status" id="status">Loading ngspice engine…</span>
 </header>
@@ -130,6 +143,11 @@ const state = {
   nextId: 1,
   lastResult: null,
   lastNetRoots: new Map(),
+  // view transform
+  viewX: 0, viewY: 0, viewScale: 1,
+  panning: false,
+  panStart: null,
+  clipboard: null,
 };
 
 const canvas = document.getElementById('schematic');
@@ -149,6 +167,17 @@ function worldPins(comp){
     return { x, y, label:p.l, index:i, key:keyOf(x,y) };
   });
 }
+// view transforms
+function screenToWorld(sx, sy) {
+  return { x: (sx - state.viewX) / state.viewScale, y: (sy - state.viewY) / state.viewScale };
+}
+function worldToScreen(wx, wy) {
+  return { x: wx * state.viewScale + state.viewX, y: wy * state.viewScale + state.viewY };
+}
+function toCanvas(cx, cy) {
+  const r = state._rect;
+  return screenToWorld(cx - r.left, cy - r.top);
+}
 
 // ================== Union-Find over grid keys ==================
 const parent = new Map();
@@ -163,27 +192,39 @@ function resize(){
   state._rect = wrap; draw();
 }
 window.addEventListener('resize', resize);
-const toCanvas = (cx,cy)=>({ x:cx-state._rect.left, y:cy-state._rect.top });
 
 function draw(){
   ctx.clearRect(0,0,canvas.width,canvas.height);
-  // grid
-  ctx.strokeStyle='#1a2a44'; ctx.lineWidth=1;
-  for(let x=0;x<canvas.width;x+=GRID){ ctx.beginPath(); ctx.moveTo(x+.5,0); ctx.lineTo(x+.5,canvas.height); ctx.stroke(); }
-  for(let y=0;y<canvas.height;y+=GRID){ ctx.beginPath(); ctx.moveTo(0,y+.5); ctx.lineTo(canvas.width,y+.5); ctx.stroke(); }
+  ctx.save();
+  ctx.translate(state.viewX, state.viewY);
+  ctx.scale(state.viewScale, state.viewScale);
+  // grid (draw in world coords, scaled)
+  const gridStep = GRID;
+  const left = -state.viewX / state.viewScale;
+  const top = -state.viewY / state.viewScale;
+  const right = left + canvas.width / state.viewScale;
+  const bottom = top + canvas.height / state.viewScale;
+  ctx.strokeStyle='#1a2a44'; ctx.lineWidth=1/state.viewScale;
+  for(let x=Math.floor(left/gridStep)*gridStep; x<right; x+=gridStep){
+    ctx.beginPath(); ctx.moveTo(x+.5,top); ctx.lineTo(x+.5,bottom); ctx.stroke();
+  }
+  for(let y=Math.floor(top/gridStep)*gridStep; y<bottom; y+=gridStep){
+    ctx.beginPath(); ctx.moveTo(left,y+.5); ctx.lineTo(right,y+.5); ctx.stroke();
+  }
   // wires
-  ctx.strokeStyle='#4a6fa5'; ctx.lineWidth=2; ctx.lineCap='round';
+  ctx.strokeStyle='#4a6fa5'; ctx.lineWidth=2/state.viewScale; ctx.lineCap='round';
   state.wires.forEach(w=>{ ctx.beginPath(); ctx.moveTo(w.x1,w.y1); ctx.lineTo(w.x2,w.y2); ctx.stroke(); });
   // components
   state.comps.forEach(drawComp);
   // wire preview
   if(state.drag && state.mouse){
-    ctx.strokeStyle='#e94560'; ctx.setLineDash([6,4]); ctx.lineWidth=2;
+    ctx.strokeStyle='#e94560'; ctx.setLineDash([6/state.viewScale,4/state.viewScale]); ctx.lineWidth=2/state.viewScale;
     manhattan(state.drag.x,state.drag.y,state.mouse.x,state.mouse.y,true);
     ctx.setLineDash([]);
   }
   // probes highlight
   state.comps.forEach(drawProbes);
+  ctx.restore();
 }
 function manhattan(x1,y1,x2,y2,stroke){
   const mx=(x1+x2)/2;
@@ -192,9 +233,11 @@ function manhattan(x1,y1,x2,y2,stroke){
 function drawComp(comp){
   const def=byId(comp.type); if(!def) return;
   const sel = state.selected===comp.instance;
-  ctx.save(); ctx.translate(comp.x,comp.y); ctx.rotate((comp.rot||0)*Math.PI/2);
+  ctx.save();
+  ctx.translate(comp.x,comp.y);
+  ctx.rotate((comp.rot||0)*Math.PI/2);
   if(comp.type==='GND'){
-    ctx.strokeStyle = '#4a6fa5'; ctx.lineWidth=2;
+    ctx.strokeStyle = '#4a6fa5'; ctx.lineWidth=2/state.viewScale;
     ctx.beginPath(); ctx.moveTo(0,0); ctx.lineTo(0,14); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(-12,14); ctx.lineTo(12,14); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(-8,18); ctx.lineTo(8,18); ctx.stroke();
@@ -202,38 +245,39 @@ function drawComp(comp){
   } else {
     ctx.fillStyle = sel ? 'rgba(233,69,96,.22)' : '#1f4068';
     ctx.strokeStyle = sel ? '#e94560' : '#4a6fa5';
-    ctx.lineWidth = sel?2:1.5;
+    ctx.lineWidth = (sel?2:1.5)/state.viewScale;
     ctx.beginPath(); ctx.roundRect(-COMP_W/2,-COMP_H/2,COMP_W,COMP_H,6); ctx.fill(); ctx.stroke();
-    ctx.fillStyle='#eaeaea'; ctx.font='bold 13px monospace'; ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillStyle='#eaeaea'; ctx.font=`bold ${13/state.viewScale}px monospace`; ctx.textAlign='center'; ctx.textBaseline='middle';
     ctx.fillText(def.sym,0,0);
   }
   ctx.restore();
   // pin dots (unrotated world coords)
   worldPins(comp).forEach(p=>{
-    ctx.beginPath(); ctx.arc(p.x,p.y,PIN_R,0,Math.PI*2);
-    ctx.fillStyle='#0f3460'; ctx.strokeStyle='#e94560'; ctx.lineWidth=1.5; ctx.fill(); ctx.stroke();
-    ctx.fillStyle='#9ab'; ctx.font='9px monospace'; ctx.textAlign='center';
-    ctx.fillText(p.label,p.x,p.y-9);
+    ctx.beginPath(); ctx.arc(p.x,p.y,PIN_R/state.viewScale,0,Math.PI*2);
+    ctx.fillStyle='#0f3460'; ctx.strokeStyle='#e94560'; ctx.lineWidth=1.5/state.viewScale; ctx.fill(); ctx.stroke();
+    ctx.fillStyle='#9ab'; ctx.font=`${9/state.viewScale}px monospace`; ctx.textAlign='center';
+    ctx.fillText(p.label,p.x,p.y-9/state.viewScale);
   });
   // value label
   const v = def.params.length ? (comp.params.value ?? comp.params.model ?? '') : '';
-  if(v){ ctx.fillStyle='#9ab'; ctx.font='10px monospace'; ctx.textAlign='center'; ctx.fillText(v, comp.x, comp.y+COMP_H/2+16); }
+  if(v){ ctx.fillStyle='#9ab'; ctx.font=`${10/state.viewScale}px monospace`; ctx.textAlign='center'; ctx.fillText(v, comp.x, comp.y+COMP_H/2+16/state.viewScale); }
 }
 function drawProbes(comp){
   worldPins(comp).forEach(p=>{
     if(state.probes.has(ufFind(p.key))){
-      ctx.beginPath(); ctx.arc(p.x,p.y,PIN_R+3,0,Math.PI*2);
-      ctx.strokeStyle='#e94560'; ctx.lineWidth=2; ctx.stroke();
+      ctx.beginPath(); ctx.arc(p.x,p.y,(PIN_R+3)/state.viewScale,0,Math.PI*2);
+      ctx.strokeStyle='#e94560'; ctx.lineWidth=2/state.viewScale; ctx.stroke();
     }
   });
 }
 
 // ================== Hit testing ==================
 function hitPin(pos){
+  const threshold = (PIN_R+4)/state.viewScale;
   for(let ci=state.comps.length-1; ci>=0; ci--){
     const c=state.comps[ci];
     for(const p of worldPins(c)){
-      if(Math.hypot(pos.x-p.x,pos.y-p.y) < PIN_R+4) return {comp:c,pin:p};
+      if(Math.hypot(pos.x-p.x,pos.y-p.y) < threshold) return {comp:c,pin:p};
     }
   }
   return null;
@@ -249,6 +293,11 @@ function hitComp(pos){
 // ================== Interaction ==================
 canvas.addEventListener('mousedown', e=>{
   const pos=toCanvas(e.clientX,e.clientY);
+  // middle mouse or alt+left = pan
+  if(e.button===1 || (e.button===0 && e.altKey)){
+    state.panning=true; state.panStart={x:e.clientX, y:e.clientY, vx:state.viewX, vy:state.viewY};
+    canvas.style.cursor='grabbing'; e.preventDefault(); return;
+  }
   if(state.placeType){ placeComponent(pos.x,pos.y); return; }
   const hp=hitPin(pos);
   if(hp){
@@ -257,14 +306,20 @@ canvas.addEventListener('mousedown', e=>{
     state.mouse=pos; draw(); return;
   }
   const hc=hitComp(pos);
-  if(hc){ state.selected=hc.instance; state.probes.clear; draw(); return; }
-  state.selected=null; state.probes.clear(); draw();
+  if(hc){ state.selected=hc.instance; state.probes.clear(); updateDeleteBtn(); draw(); return; }
+  state.selected=null; state.probes.clear(); updateDeleteBtn(); draw();
 });
 canvas.addEventListener('mousemove', e=>{
   const pos=toCanvas(e.clientX,e.clientY);
+  if(state.panning && state.panStart){
+    state.viewX = state.panStart.vx + (e.clientX - state.panStart.x);
+    state.viewY = state.panStart.vy + (e.clientY - state.panStart.y);
+    draw(); return;
+  }
   if(state.drag){ state.mouse=pos; draw(); }
 });
 canvas.addEventListener('mouseup', e=>{
+  if(state.panning){ state.panning=false; canvas.style.cursor='default'; return; }
   const pos=toCanvas(e.clientX,e.clientY);
   if(state.drag){
     const hp=hitPin(pos);
@@ -275,12 +330,25 @@ canvas.addEventListener('mouseup', e=>{
       const k=keyOf(pos.x,pos.y); ufUnion(state.drag.key,k);
       state.wires.push({x1:state.drag.x,y1:state.drag.y,x2:snap(pos.x),y2:snap(pos.y)});
     } else if(state.drag && hp && hp.pin.key===state.drag.key){
-      // click without drag => select this net for probing
       toggleProbe(hp.pin.key);
     }
     state.drag=null; state.mouse=null; refreshNetlist(); draw();
   }
 });
+canvas.addEventListener('mouseleave', ()=>{ if(state.panning){ state.panning=false; canvas.style.cursor='default'; } });
+canvas.addEventListener('wheel', e=>{
+  e.preventDefault();
+  const rect = canvas.getBoundingClientRect();
+  const mouseX = e.clientX - rect.left;
+  const mouseY = e.clientY - rect.top;
+  const worldBefore = screenToWorld(mouseX, mouseY);
+  const zoom = e.deltaY > 0 ? 0.9 : 1.1;
+  state.viewScale = Math.max(0.2, Math.min(5, state.viewScale * zoom));
+  const worldAfter = screenToWorld(mouseX, mouseY);
+  state.viewX += (worldBefore.x - worldAfter.x) * state.viewScale;
+  state.viewY += (worldBefore.y - worldAfter.y) * state.viewScale;
+  draw();
+}, {passive:false});
 canvas.addEventListener('contextmenu', e=>e.preventDefault());
 canvas.addEventListener('dblclick', e=>{
   const pos=toCanvas(e.clientX,e.clientY);
@@ -288,11 +356,49 @@ canvas.addEventListener('dblclick', e=>{
   if(hc) editComponent(hc);
 });
 document.addEventListener('keydown', e=>{
-  if((e.key==='Delete'||e.key==='Backspace') && state.selected!=null && document.activeElement===document.body){
+  // ignore if typing in input
+  if(e.target.tagName==='INPUT') return;
+  // Delete selected
+  if((e.key==='Delete'||e.key==='Backspace') && state.selected!=null){
     state.comps = state.comps.filter(c=>c.instance!==state.selected);
-    state.selected=null; state.probes.clear(); refreshNetlist(); draw();
+    state.selected=null; state.probes.clear(); updateDeleteBtn(); refreshNetlist(); draw(); return;
+  }
+  // Rotate selected or placing component
+  if(e.key==='r' || e.key==='R'){
+    if(state.placeType){
+      placeRot = (placeRot+1)%4;
+      showToast(`Rotation: ${placeRot*90}°`);
+    } else if(state.selected!=null){
+      const c = state.comps.find(x=>x.instance===state.selected);
+      if(c){ c.rot = (c.rot+1)%4; refreshNetlist(); draw(); }
+    }
+    return;
+  }
+  // Copy (Ctrl+C)
+  if(e.key==='c' && (e.ctrlKey||e.metaKey) && state.selected!=null){
+    const c = state.comps.find(x=>x.instance===state.selected);
+    if(c){ state.clipboard = JSON.parse(JSON.stringify(c)); showToast('Copied'); }
+    return;
+  }
+  // Paste (Ctrl+V)
+  if(e.key==='v' && (e.ctrlKey||e.metaKey) && state.clipboard){
+    const c = JSON.parse(JSON.stringify(state.clipboard));
+    c.instance = state.nextId++;
+    c.x += GRID*2; c.y += GRID*2;
+    state.comps.push(c);
+    state.selected = c.instance;
+    updateDeleteBtn(); refreshNetlist(); draw(); showToast('Pasted');
+    return;
+  }
+  // Escape: cancel place mode, clear selection
+  if(e.key==='Escape'){
+    if(state.placeType){ state.placeType=null; document.querySelectorAll('.comp-btn').forEach(b=>b.classList.remove('active')); canvas.style.cursor='default'; }
+    else { state.selected=null; state.probes.clear(); updateDeleteBtn(); draw(); }
   }
 });
+function updateDeleteBtn(){
+  document.getElementById('btn-delete').disabled = state.selected==null;
+}
 
 function toggleProbe(key){
   const root=ufFind(key);
@@ -301,12 +407,13 @@ function toggleProbe(key){
 }
 
 // ================== Placement ==================
+let placeRot = 0;
 function placeComponent(x,y){
   const def=byId(state.placeType); if(!def) return;
-  const c = makeComp(def.id, snap(x), snap(y), 0, {});
+  const c = makeComp(def.id, snap(x), snap(y), placeRot, {});
   state.comps.push(c);
-  state.placeType=null; document.querySelectorAll('.comp-btn').forEach(b=>b.classList.remove('active'));
-  state.selected=c.instance;
+  state.placeType=null; placeRot=0; document.querySelectorAll('.comp-btn').forEach(b=>b.classList.remove('active'));
+  state.selected=c.instance; updateDeleteBtn();
   refreshNetlist(); draw();
 }
 function makeComp(type,x,y,rot,overrides){
@@ -416,7 +523,8 @@ function plot(result, analysis, label){
   const isAC = analysis.startsWith('.ac');
   const isOp = analysis.startsWith('.op');
   const xVar = data.find(d=>d.type==='time') || data.find(d=>d.type==='frequency');
-  const series = data.filter(d=>d.type==='voltage');
+  const vSeries = data.filter(d=>d.type==='voltage');
+  const iSeries = data.filter(d=>d.type==='current');
 
   // grid
   plotCtx.strokeStyle='#1f4068'; plotCtx.lineWidth=1;
@@ -429,14 +537,19 @@ function plot(result, analysis, label){
     plotCtx.fillStyle='#4ecdc4'; plotCtx.font='12px monospace'; plotCtx.textAlign='left';
     let yy=28;
     plotCtx.fillStyle='#eaeaea'; plotCtx.fillText('Node voltages @ DC operating point', 16, yy); yy+=22;
-    series.forEach(d=>{ plotCtx.fillStyle='#4ecdc4'; plotCtx.fillText(`${d.name} = ${num(d.values[0]).toFixed(4)} V`, 24, yy); yy+=20; });
+    vSeries.forEach(d=>{ plotCtx.fillStyle='#4ecdc4'; plotCtx.fillText(`${d.name} = ${num(d.values[0]).toFixed(4)} V`, 24, yy); yy+=20; });
+    if(iSeries.length){
+      plotCtx.fillStyle='#eaeaea'; plotCtx.fillText('Branch currents:', 16, yy); yy+=20;
+      iSeries.forEach(d=>{ plotCtx.fillStyle='#ffd166'; plotCtx.fillText(`${d.name} = ${num(d.values[0]).toFixed(4)} A`, 24, yy); yy+=20; });
+    }
     return;
   }
-  if(!series.length){ plotCtx.fillStyle='#888'; plotCtx.font='12px monospace'; plotCtx.textAlign='center'; plotCtx.fillText('No voltage data',w/2,h/2); return; }
+  const allSeries = [...vSeries.slice(0,4), ...iSeries.slice(0,2)];
+  if(!allSeries.length){ plotCtx.fillStyle='#888'; plotCtx.font='12px monospace'; plotCtx.textAlign='center'; plotCtx.fillText('No voltage/current data',w/2,h/2); return; }
 
   const colors=['#e94560','#4ecdc4','#ffd166','#a06cd5','#06d6a0','#f78c6b'];
   let ymin=Infinity,ymax=-Infinity;
-  series.slice(0,6).forEach(d=>d.values.forEach(v=>{ const val=num(v); if(val<ymin)ymin=val; if(val>ymax)ymax=val; }));
+  allSeries.forEach(d=>d.values.forEach(v=>{ const val=num(v); if(val<ymin)ymin=val; if(val>ymax)ymax=val; }));
   if(ymin===ymax){ ymin-=1; ymax+=1; }
   const pad=(ymax-ymin)*0.1; ymin-=pad; ymax+=pad;
   const padL=48,padB=26,padT=10,padR=10;
@@ -447,12 +560,13 @@ function plot(result, analysis, label){
   if(ymin<0&&ymax>0){ plotCtx.strokeStyle='#2a3f5f'; plotCtx.beginPath(); plotCtx.moveTo(padL,Y(0)); plotCtx.lineTo(w-padR,Y(0)); plotCtx.stroke(); }
 
   let legendY=padT+12;
-  series.slice(0,6).forEach((d,si)=>{
+  allSeries.forEach((d,si)=>{
+    const isCurrent = d.type==='current';
     plotCtx.strokeStyle=colors[si%colors.length]; plotCtx.lineWidth=1.6; plotCtx.beginPath();
     d.values.forEach((v,i)=>{ const px=X(i), py=Y(num(v)); if(i===0) plotCtx.moveTo(px,py); else plotCtx.lineTo(px,py); });
     plotCtx.stroke();
     plotCtx.fillStyle=colors[si%colors.length]; plotCtx.font='10px monospace'; plotCtx.textAlign='left';
-    plotCtx.fillText(varLabel(d.name), padL+4, legendY); legendY+=12;
+    plotCtx.fillText(varLabel(d.name) + (isCurrent?' (A)':' (V)'), padL+4, legendY); legendY+=12;
   });
 
   plotCtx.fillStyle='#888'; plotCtx.font='10px monospace';
@@ -518,16 +632,102 @@ function loadExample(){
 // ================== Toolbar ==================
 function clearAll(){
   state.comps=[]; state.wires=[]; state.probes.clear(); state.selected=null; state.drag=null;
-  state.nextId=1; parent.clear(); refreshNetlist(); draw(); renderProbes(null);
+  state.nextId=1; parent.clear(); refreshNetlist(); draw(); renderProbes(null); updateDeleteBtn();
 }
-document.getElementById('btn-run').addEventListener('click',()=>run('.tran 1u 5m','Transient'));
+function getSimParams(){
+  return {
+    tstop: document.getElementById('sim-tstop').value || '5m',
+    tstep: document.getElementById('sim-tstep').value || '1u',
+    acStart: document.getElementById('sim-ac-start').value || '10',
+    acStop: document.getElementById('sim-ac-stop').value || '1Meg',
+    acPts: document.getElementById('sim-ac-pts').value || '20',
+  };
+}
+document.getElementById('btn-run').addEventListener('click',()=>{
+  const p=getSimParams(); run(`.tran ${p.tstep} ${p.tstop}`,'Transient');
+});
 document.getElementById('btn-dc').addEventListener('click',()=>run('.op','DC Operating Point'));
-document.getElementById('btn-ac').addEventListener('click',()=>run('.ac dec 20 10 1Meg','AC Sweep'));
+document.getElementById('btn-ac').addEventListener('click',()=>{
+  const p=getSimParams(); run(`.ac dec ${p.acPts} ${p.acStart} ${p.acStop}`,'AC Sweep');
+});
 document.getElementById('btn-example').addEventListener('click',loadExample);
 document.getElementById('btn-clear').addEventListener('click',clearAll);
 document.getElementById('btn-export').addEventListener('click',()=>{
   navigator.clipboard.writeText(buildNetlist('.tran 1u 5m')).then(()=>showToast('Netlist copied')).catch(()=>showToast('Copy failed',true));
 });
+document.getElementById('btn-delete').addEventListener('click',()=>{
+  if(state.selected!=null){
+    state.comps = state.comps.filter(c=>c.instance!==state.selected);
+    state.selected=null; state.probes.clear(); updateDeleteBtn(); refreshNetlist(); draw();
+  }
+});
+document.getElementById('btn-save').addEventListener('click',saveCircuit);
+document.getElementById('btn-load').addEventListener('click',()=>document.getElementById('file-load').click());
+// hidden file input for load
+const fileInput = document.createElement('input');
+fileInput.type='file'; fileInput.id='file-load'; fileInput.accept='.json'; fileInput.style.display='none';
+fileInput.addEventListener('change', loadCircuit);
+document.body.appendChild(fileInput);
+
+function saveCircuit(){
+  const data = {
+    version: 1,
+    comps: state.comps.map(c=>({...c})),
+    wires: state.wires,
+    probes: Array.from(state.probes),
+    viewX: state.viewX, viewY: state.viewY, viewScale: state.viewScale,
+    nextId: state.nextId,
+    simParams: getSimParams()
+  };
+  const blob = new Blob([JSON.stringify(data,null,2)], {type:'application/json'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a'); a.href=url; a.download='circuit.json'; a.click();
+  URL.revokeObjectURL(url);
+  showToast('Circuit saved');
+}
+function loadCircuit(e){
+  const file = e.target.files[0]; if(!file) return;
+  const reader = new FileReader();
+  reader.onload = ev => {
+    try{
+      const data = JSON.parse(ev.target.result);
+      clearAll();
+      state.comps = data.comps || [];
+      state.wires = data.wires || [];
+      state.probes = new Set(data.probes || []);
+      state.viewX = data.viewX ?? 0;
+      state.viewY = data.viewY ?? 0;
+      state.viewScale = data.viewScale ?? 1;
+      state.nextId = data.nextId ?? 1;
+      if(data.simParams){
+        document.getElementById('sim-tstop').value = data.simParams.tstop || '5m';
+        document.getElementById('sim-tstep').value = data.simParams.tstep || '1u';
+        document.getElementById('sim-ac-start').value = data.simParams.acStart || '10';
+        document.getElementById('sim-ac-stop').value = data.simParams.acStop || '1Meg';
+        document.getElementById('sim-ac-pts').value = data.simParams.acPts || '20';
+      }
+      // rebuild union-find from wire connections
+      parent.clear();
+      state.comps.forEach(c=>worldPins(c).forEach(p=>{
+        // find nearby wire endpoints to union
+        state.wires.forEach(w=>{
+          if(Math.hypot(w.x1-p.x, w.y1-p.y)<5) ufUnion(p.key, keyOf(w.x1,w.y1));
+          if(Math.hypot(w.x2-p.x, w.y2-p.y)<5) ufUnion(p.key, keyOf(w.x2,w.y2));
+        });
+      }));
+      // also union wire endpoints together
+      state.wires.forEach(w=> ufUnion(keyOf(w.x1,w.y1), keyOf(w.x2,w.y2)));
+      // ground detection
+      state.comps.forEach(c=>{ if(c.type==='GND') worldPins(c).forEach(p=>{ /* ground handled in nodesToNets */ }); });
+      refreshNetlist(); draw(); renderProbes(null); updateDeleteBtn();
+      showToast('Circuit loaded');
+    }catch(err){
+      showToast('Load failed: '+err.message, true);
+    }
+    fileInput.value='';
+  };
+  reader.readAsText(file);
+}
 
 // ================== Init ==================
 async function init(){
