@@ -368,8 +368,8 @@ function buildNetlist(analysis){
 function srcSpec(P){
   const wave=(P.wave||'DC').toUpperCase();
   const v=P.value||'0';
-  if(wave==='SINE') return `SIN(0 ${v} ${P.freq||'1k'}) AC 1`;
-  if(wave==='PULSE') return `PULSE(0 ${v} 0 1n 1n 500u 1m) AC 1`;
+  if(wave==='SINE') return `DC ${v} AC 1 SIN(0 ${v} ${P.freq||'1k'})`;
+  if(wave==='PULSE') return `DC ${v} AC 1 PULSE(0 ${v} 0 1n 1n 500u 1m)`;
   return `DC ${v} AC 1`;
 }
 
