@@ -632,7 +632,14 @@ function loadExample(){
 // ================== Toolbar ==================
 function clearAll(){
   state.comps=[]; state.wires=[]; state.probes.clear(); state.selected=null; state.drag=null;
-  state.nextId=1; parent.clear(); refreshNetlist(); draw(); renderProbes(null); updateDeleteBtn();
+  state.viewX=0; state.viewY=0; state.viewScale=1;
+  state.nextId=1; parent.clear();
+  document.getElementById('sim-tstop').value='5m';
+  document.getElementById('sim-tstep').value='1u';
+  document.getElementById('sim-ac-start').value='10';
+  document.getElementById('sim-ac-stop').value='1Meg';
+  document.getElementById('sim-ac-pts').value='20';
+  refreshNetlist(); draw(); renderProbes(null); updateDeleteBtn();
 }
 function getSimParams(){
   return {
