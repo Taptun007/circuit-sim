@@ -389,6 +389,7 @@ async function run(analysis, label){
     const errs = (sim.getError && sim.getError()) || [];
     if(errs.length){ showToast(errs[0], true); }
     state.lastResult = result;
+    window.__last = { analysis, points: result.numPoints, vars: (result.data||[]).map(d=>({name:d.name,type:d.type,first:d.values[0]})) };
     plot(result, analysis, label);
     renderProbes(result);
     statusEl.textContent=`${label} done`;
@@ -405,12 +406,15 @@ function varLabel(name){
   return name;
 }
 
+function num(v){ return (typeof v==='number') ? v : Math.hypot(v.real||0, v.img||0); }
+
 function plot(result, analysis, label){
   const w=plotCanvas.width, h=plotCanvas.height;
   plotCtx.clearRect(0,0,w,h);
   plotCtx.fillStyle='#0d1b2a'; plotCtx.fillRect(0,0,w,h);
   const data=result.data||[];
   const isAC = analysis.startsWith('.ac');
+  const isOp = analysis.startsWith('.op');
   const xVar = data.find(d=>d.type==='time') || data.find(d=>d.type==='frequency');
   const series = data.filter(d=>d.type==='voltage');
 
@@ -419,49 +423,42 @@ function plot(result, analysis, label){
   for(let gx=0;gx<w;gx+=50){ plotCtx.beginPath(); plotCtx.moveTo(gx,0); plotCtx.lineTo(gx,h); plotCtx.stroke(); }
   for(let gy=0;gy<h;gy+=40){ plotCtx.beginPath(); plotCtx.moveTo(0,gy); plotCtx.lineTo(w,gy); plotCtx.stroke(); }
 
-  // DC operating point: no x-axis, list node voltages as text
-  if(!xVar){
+  // DC operating point: single point, list node voltages as text
+  if(isOp || !xVar){
     plotTitle.textContent = label;
-    plotCtx.fillStyle='#eaeaea'; plotCtx.font='13px monospace'; plotCtx.textAlign='left';
-    let yy=30;
-    plotCtx.fillText('Node voltages @ DC operating point:', 16, yy); yy+=22;
-    series.forEach(d=>{ const val=d.values[0]; plotCtx.fillStyle='#4ecdc4'; plotCtx.fillText(`${d.name} = ${Number(val).toFixed(4)} V`, 24, yy); yy+=20; });
+    plotCtx.fillStyle='#4ecdc4'; plotCtx.font='12px monospace'; plotCtx.textAlign='left';
+    let yy=28;
+    plotCtx.fillStyle='#eaeaea'; plotCtx.fillText('Node voltages @ DC operating point', 16, yy); yy+=22;
+    series.forEach(d=>{ plotCtx.fillStyle='#4ecdc4'; plotCtx.fillText(`${d.name} = ${num(d.values[0]).toFixed(4)} V`, 24, yy); yy+=20; });
     return;
   }
   if(!series.length){ plotCtx.fillStyle='#888'; plotCtx.font='12px monospace'; plotCtx.textAlign='center'; plotCtx.fillText('No voltage data',w/2,h/2); return; }
 
   const colors=['#e94560','#4ecdc4','#ffd166','#a06cd5','#06d6a0','#f78c6b'];
-  // compute y range
   let ymin=Infinity,ymax=-Infinity;
-  series.slice(0,6).forEach(d=>d.values.forEach(v=>{ const val = (typeof v==='number') ? v : Math.hypot(v.real||0, v.img||0); if(val<ymin)ymin=val; if(val>ymax)ymax=val; }));
+  series.slice(0,6).forEach(d=>d.values.forEach(v=>{ const val=num(v); if(val<ymin)ymin=val; if(val>ymax)ymax=val; }));
   if(ymin===ymax){ ymin-=1; ymax+=1; }
   const pad=(ymax-ymin)*0.1; ymin-=pad; ymax+=pad;
   const padL=48,padB=26,padT=10,padR=10;
   const plotW=w-padL-padR, plotH=h-padB-padT;
-  const X = i => padL + (i/(xVar.values.length-1||1))*plotW;
+  const X = i => padL + (i/((xVar.values.length-1)||1))*plotW;
   const Y = v => padT + plotH - ((v-ymin)/(ymax-ymin))*plotH;
 
-  // zero line
   if(ymin<0&&ymax>0){ plotCtx.strokeStyle='#2a3f5f'; plotCtx.beginPath(); plotCtx.moveTo(padL,Y(0)); plotCtx.lineTo(w-padR,Y(0)); plotCtx.stroke(); }
 
   let legendY=padT+12;
   series.slice(0,6).forEach((d,si)=>{
     plotCtx.strokeStyle=colors[si%colors.length]; plotCtx.lineWidth=1.6; plotCtx.beginPath();
-    d.values.forEach((v,i)=>{
-      const val = (typeof v==='number') ? v : Math.hypot(v.real||0, v.img||0);
-      const px=X(i), py=Y(val);
-      if(i===0) plotCtx.moveTo(px,py); else plotCtx.lineTo(px,py);
-    });
+    d.values.forEach((v,i)=>{ const px=X(i), py=Y(num(v)); if(i===0) plotCtx.moveTo(px,py); else plotCtx.lineTo(px,py); });
     plotCtx.stroke();
     plotCtx.fillStyle=colors[si%colors.length]; plotCtx.font='10px monospace'; plotCtx.textAlign='left';
     plotCtx.fillText(varLabel(d.name), padL+4, legendY); legendY+=12;
   });
 
-  // axis labels
   plotCtx.fillStyle='#888'; plotCtx.font='10px monospace';
   plotCtx.textAlign='left'; plotCtx.fillText(ymax.toFixed(2),2,padT+8);
   plotCtx.fillText(ymin.toFixed(2),2,padT+plotH);
-  plotCtx.textAlign='right'; plotCtx.fillText(xVar.values[xVar.values.length-1].toExponential(1),w-padR-2,h-6);
+  plotCtx.textAlign='right'; plotCtx.fillText(num(xVar.values[xVar.values.length-1]).toExponential(1),w-padR-2,h-6);
   plotCtx.textAlign='left'; plotCtx.fillText(xVar.name,padL,h-6);
   plotTitle.textContent = label + (isAC?' (magnitude)':'');
 }
