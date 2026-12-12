@@ -368,9 +368,9 @@ function buildNetlist(analysis){
 function srcSpec(P){
   const wave=(P.wave||'DC').toUpperCase();
   const v=P.value||'0';
-  if(wave==='SINE') return `SIN(0 ${v} ${P.freq||'1k'})`;
-  if(wave==='PULSE') return `PULSE(0 ${v} 0 1n 1n 500u 1m)`;
-  return `DC ${v}`;
+  if(wave==='SINE') return `SIN(0 ${v} ${P.freq||'1k'}) AC 1`;
+  if(wave==='PULSE') return `PULSE(0 ${v} 0 1n 1n 500u 1m) AC 1`;
+  return `DC ${v} AC 1`;
 }
 
 function refreshNetlist(){
@@ -410,17 +410,25 @@ function plot(result, analysis, label){
   plotCtx.clearRect(0,0,w,h);
   plotCtx.fillStyle='#0d1b2a'; plotCtx.fillRect(0,0,w,h);
   const data=result.data||[];
-  const isTran = analysis.startsWith('.tran');
   const isAC = analysis.startsWith('.ac');
   const xVar = data.find(d=>d.type==='time') || data.find(d=>d.type==='frequency');
-  const series = data.filter(d=>d.type==='voltage' || (d.type==='current'));
+  const series = data.filter(d=>d.type==='voltage');
 
   // grid
   plotCtx.strokeStyle='#1f4068'; plotCtx.lineWidth=1;
   for(let gx=0;gx<w;gx+=50){ plotCtx.beginPath(); plotCtx.moveTo(gx,0); plotCtx.lineTo(gx,h); plotCtx.stroke(); }
   for(let gy=0;gy<h;gy+=40){ plotCtx.beginPath(); plotCtx.moveTo(0,gy); plotCtx.lineTo(w,gy); plotCtx.stroke(); }
 
-  if(!series.length || !xVar){ plotCtx.fillStyle='#888'; plotCtx.font='12px monospace'; plotCtx.textAlign='center'; plotCtx.fillText('No voltage data',w/2,h/2); return; }
+  // DC operating point: no x-axis, list node voltages as text
+  if(!xVar){
+    plotTitle.textContent = label;
+    plotCtx.fillStyle='#eaeaea'; plotCtx.font='13px monospace'; plotCtx.textAlign='left';
+    let yy=30;
+    plotCtx.fillText('Node voltages @ DC operating point:', 16, yy); yy+=22;
+    series.forEach(d=>{ const val=d.values[0]; plotCtx.fillStyle='#4ecdc4'; plotCtx.fillText(`${d.name} = ${Number(val).toFixed(4)} V`, 24, yy); yy+=20; });
+    return;
+  }
+  if(!series.length){ plotCtx.fillStyle='#888'; plotCtx.font='12px monospace'; plotCtx.textAlign='center'; plotCtx.fillText('No voltage data',w/2,h/2); return; }
 
   const colors=['#e94560','#4ecdc4','#ffd166','#a06cd5','#06d6a0','#f78c6b'];
   // compute y range
